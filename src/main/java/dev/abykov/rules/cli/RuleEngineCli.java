@@ -27,10 +27,15 @@ public final class RuleEngineCli {
     private static final int RULES_FILE_INDEX = 0;
     private static final int CONTEXT_FILE_INDEX = 1;
 
+    private static final int VALIDATE_ARGS_COUNT = 2;
+    private static final int VALIDATE_FILE_INDEX = 1;
+
     private static final String HELP_OPTION = "--help";
     private static final String HELP_SHORT_OPTION = "-h";
 
     private static final String VERSION_OPTION = "--version";
+
+    private static final String VALIDATE_COMMAND = "validate";
 
     private final RuleParser parser = new RuleParser();
     private final RuleEngine engine = new RuleEngine();
@@ -59,6 +64,10 @@ public final class RuleEngineCli {
                 err.println("I/O error: " + e.getMessage());
                 return EXIT_IO_ERROR;
             }
+        }
+
+        if (isValidationRequested(args)) {
+            return validate(args, out, err);
         }
 
         if (args.length != REQUIRED_ARGS_COUNT) {
@@ -113,6 +122,45 @@ public final class RuleEngineCli {
                VERSION_OPTION.equals(args[0]);
     }
 
+    private boolean isValidationRequested(String[] args) {
+        return args.length > 0 &&
+               VALIDATE_COMMAND.equals(args[0]);
+    }
+
+    private int validate(
+            String[] args,
+            PrintStream out,
+            PrintStream err) {
+
+        if (args.length != VALIDATE_ARGS_COUNT) {
+            printUsage(err);
+            return EXIT_INVALID_ARGUMENTS;
+        }
+
+        try {
+            var rulesPath = Path.of(args[VALIDATE_FILE_INDEX]);
+            var source = Files.readString(rulesPath);
+            var program = parser.parse(source);
+
+            out.println("Validation successful.");
+            out.println("Rules parsed: " + program.rules().size());
+
+            return EXIT_SUCCESS;
+
+        } catch (RuleSyntaxException e) {
+            err.println("Syntax error: " + e.getMessage());
+            return EXIT_SYNTAX_ERROR;
+
+        } catch (IOException e) {
+            err.println("I/O error: " + e.getMessage());
+            return EXIT_IO_ERROR;
+
+        } catch (InvalidPathException e) {
+            err.println("Invalid path: " + e.getMessage());
+            return EXIT_INVALID_ARGUMENTS;
+        }
+    }
+
     private void printUsage(PrintStream stream) {
         stream.println("Usage:");
         stream.println(
@@ -123,6 +171,9 @@ public final class RuleEngineCli {
         );
         stream.println(
                 "  java -jar rule-engine.jar --version"
+        );
+        stream.println(
+                "  java -jar rule-engine.jar validate <rules-file>"
         );
     }
 }

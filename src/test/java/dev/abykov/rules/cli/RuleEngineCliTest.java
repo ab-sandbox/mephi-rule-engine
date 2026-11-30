@@ -166,6 +166,94 @@ class RuleEngineCliTest {
         );
     }
 
+    @Test
+    void shouldValidateRules() {
+        assertEquals(
+                EXIT_SUCCESS,
+                run("validate", rulesFile.toString())
+        );
+
+        assertTrue(output().contains("Validation successful."));
+        assertTrue(output().contains("Rules parsed: 1"));
+        assertTrue(errors().isEmpty());
+    }
+
+    @Test
+    void shouldRejectInvalidRulesDuringValidation() throws IOException {
+        Files.writeString(rulesFile, """
+                rule "Invalid" {
+                    then discount = 15
+                }
+                """);
+
+        assertEquals(
+                EXIT_SYNTAX_ERROR,
+                run("validate", rulesFile.toString())
+        );
+
+        assertTrue(errors().contains("Syntax error:"));
+        assertTrue(output().isEmpty());
+    }
+
+    @Test
+    void shouldReportMissingValidationFile() throws IOException {
+        Files.delete(rulesFile);
+
+        assertEquals(
+                EXIT_IO_ERROR,
+                run("validate", rulesFile.toString())
+        );
+
+        assertTrue(errors().contains("I/O error:"));
+        assertTrue(output().isEmpty());
+    }
+
+    @Test
+    void shouldRejectMissingValidationArgument() {
+        assertEquals(
+                EXIT_INVALID_ARGUMENTS,
+                run("validate")
+        );
+
+        assertTrue(errors().contains("Usage:"));
+        assertTrue(output().isEmpty());
+    }
+
+    @Test
+    void shouldRejectExtraValidationArguments() {
+        assertEquals(
+                EXIT_INVALID_ARGUMENTS,
+                run("validate", rulesFile.toString(), "extra")
+        );
+
+        assertTrue(errors().contains("Usage:"));
+        assertTrue(output().isEmpty());
+    }
+
+    @Test
+    void shouldRejectInvalidValidationPath() {
+        assertEquals(
+                EXIT_INVALID_ARGUMENTS,
+                run("validate", "invalid\0path")
+        );
+
+        assertTrue(errors().contains("Invalid path:"));
+        assertTrue(output().isEmpty());
+    }
+
+    @Test
+    void shouldValidateRulesWithoutExecutionContext() throws IOException {
+        Files.delete(contextFile);
+
+        assertEquals(
+                EXIT_SUCCESS,
+                run("validate", rulesFile.toString())
+        );
+
+        assertTrue(output().contains("Validation successful."));
+        assertTrue(errors().isEmpty());
+    }
+
     private int executeFiles() {
         return run(
                 rulesFile.toString(),
