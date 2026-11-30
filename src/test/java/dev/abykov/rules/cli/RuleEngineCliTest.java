@@ -1,5 +1,6 @@
 package dev.abykov.rules.cli;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -252,6 +253,134 @@ class RuleEngineCliTest {
 
         assertTrue(output().contains("Validation successful."));
         assertTrue(errors().isEmpty());
+    }
+
+    @Test
+    void shouldExplainRuleExecution() throws IOException {
+        assertEquals(
+                EXIT_SUCCESS,
+                run(
+                        rulesFile.toString(),
+                        contextFile.toString(),
+                        "--explain"
+                )
+        );
+
+        JsonNode result = mapper.readTree(output());
+
+        assertEquals(
+                "Premium discount",
+                result.path("matchedRules").get(0).asText()
+        );
+
+        assertEquals(
+                15,
+                result.path("values").path("discount").asInt()
+        );
+
+        JsonNode trace = result.path("trace");
+
+        assertTrue(trace.isArray());
+        assertEquals(1, trace.size());
+
+        JsonNode event = trace.get(0);
+
+        assertEquals(
+                "Premium discount",
+                event.path("ruleName").asText()
+        );
+
+        assertTrue(event.path("matched").asBoolean());
+
+        assertEquals(
+                "discount",
+                event.path("assignment").path("property").asText()
+        );
+
+        assertEquals(
+                15,
+                event.path("assignment").path("value").asInt()
+        );
+
+        assertTrue(errors().isEmpty());
+    }
+
+    @Test
+    void shouldExplainNonMatchingRule() throws IOException {
+        Files.writeString(contextFile, """
+                {
+                  "customer": {
+                    "premium": false
+                  }
+                }
+                """);
+
+        assertEquals(
+                EXIT_SUCCESS,
+                run(
+                        rulesFile.toString(),
+                        contextFile.toString(),
+                        "--explain"
+                )
+        );
+
+        JsonNode result = mapper.readTree(output());
+
+        assertTrue(result.path("matchedRules").isEmpty());
+        assertTrue(result.path("values").isEmpty());
+
+        JsonNode trace = result.path("trace");
+
+        assertEquals(1, trace.size());
+
+        JsonNode event = trace.get(0);
+
+        assertFalse(event.path("matched").asBoolean());
+        assertTrue(event.path("assignment").isNull());
+
+        assertTrue(errors().isEmpty());
+    }
+
+    @Test
+    void shouldNotIncludeTraceByDefault() throws IOException {
+        assertEquals(EXIT_SUCCESS, executeFiles());
+
+        JsonNode result = mapper.readTree(output());
+
+        assertFalse(result.has("trace"));
+        assertEquals(2, result.size());
+    }
+
+    @Test
+    void shouldRejectUnknownExecutionOption() {
+        assertEquals(
+                EXIT_INVALID_ARGUMENTS,
+                run(
+                        rulesFile.toString(),
+                        contextFile.toString(),
+                        "--unknown"
+                )
+        );
+
+        assertTrue(errors().contains("Usage:"));
+        assertTrue(output().isEmpty());
+    }
+
+    @Test
+    void shouldReportEvaluationErrorInExplainMode() throws IOException {
+        Files.writeString(contextFile, "{}");
+
+        assertEquals(
+                EXIT_EVALUATION_ERROR,
+                run(
+                        rulesFile.toString(),
+                        contextFile.toString(),
+                        "--explain"
+                )
+        );
+
+        assertTrue(errors().contains("Evaluation error:"));
+        assertTrue(output().isEmpty());
     }
 
     private int executeFiles() {
