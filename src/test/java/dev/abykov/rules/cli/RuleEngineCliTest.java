@@ -145,6 +145,27 @@ class RuleEngineCliTest {
         );
     }
 
+    @Test
+    void shouldPrintVersion() throws IOException {
+        assertEquals(EXIT_SUCCESS, run("--version"));
+
+        assertEquals(
+                "Rule Engine " + ApplicationVersion.getVersion(),
+                output().strip()
+        );
+
+        assertTrue(errors().isEmpty());
+    }
+
+    @Test
+    void shouldLoadResolvedApplicationVersion() throws IOException {
+        String version = ApplicationVersion.getVersion();
+
+        assertTrue(
+                version.matches("\\d+\\.\\d+\\.\\d+(-SNAPSHOT)?")
+        );
+    }
+
     private int executeFiles() {
         return run(
                 rulesFile.toString(),

@@ -30,6 +30,8 @@ public final class RuleEngineCli {
     private static final String HELP_OPTION = "--help";
     private static final String HELP_SHORT_OPTION = "-h";
 
+    private static final String VERSION_OPTION = "--version";
+
     private final RuleParser parser = new RuleParser();
     private final RuleEngine engine = new RuleEngine();
     private final JsonContextLoader contextLoader =
@@ -45,6 +47,18 @@ public final class RuleEngineCli {
         if (isHelpRequested(args)) {
             printUsage(out);
             return EXIT_SUCCESS;
+        }
+
+        if (isVersionRequested(args)) {
+            try {
+                out.println(
+                        "Rule Engine " + ApplicationVersion.getVersion()
+                );
+                return EXIT_SUCCESS;
+            } catch (IOException e) {
+                err.println("I/O error: " + e.getMessage());
+                return EXIT_IO_ERROR;
+            }
         }
 
         if (args.length != REQUIRED_ARGS_COUNT) {
@@ -94,6 +108,11 @@ public final class RuleEngineCli {
                 HELP_SHORT_OPTION.equals(args[0]));
     }
 
+    private boolean isVersionRequested(String[] args) {
+        return args.length == 1 &&
+               VERSION_OPTION.equals(args[0]);
+    }
+
     private void printUsage(PrintStream stream) {
         stream.println("Usage:");
         stream.println(
@@ -101,6 +120,9 @@ public final class RuleEngineCli {
         );
         stream.println(
                 "  java -jar rule-engine.jar --help"
+        );
+        stream.println(
+                "  java -jar rule-engine.jar --version"
         );
     }
 }
