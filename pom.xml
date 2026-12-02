@@ -19,7 +19,7 @@
 
         <antlr.version>4.13.2</antlr.version>
 
-        <jackson.version>2.18.3</jackson.version>
+        <jackson.version>2.18.12</jackson.version>
 
         <jacoco.version>0.8.13</jacoco.version>
         <jacoco.minimum.line.coverage>0.90</jacoco.minimum.line.coverage>
