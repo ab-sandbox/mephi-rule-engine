@@ -97,6 +97,58 @@ jobs:
             --explain \
             | jq -e '(.trace | length == 5) and (.values.discount == 15)'
 
+      - name: Prepare security reports directory
+        run: mkdir -p security-reports
+
+      - name: Scan Docker image for vulnerabilities
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v trivy-cache:/root/.cache/trivy \
+            -v "$PWD/security-reports:/reports" \
+            aquasec/trivy:0.77.0 \
+            image \
+            --image-src docker \
+            --scanners vuln \
+            --format json \
+            --output /reports/vulnerabilities.json \
+            rule-engine:ci
+
+      - name: Generate CycloneDX SBOM
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v trivy-cache:/root/.cache/trivy \
+            -v "$PWD/security-reports:/reports" \
+            aquasec/trivy:0.77.0 \
+            image \
+            --image-src docker \
+            --format cyclonedx \
+            --output /reports/sbom.cdx.json \
+            rule-engine:ci
+
+      - name: Security quality gate
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v trivy-cache:/root/.cache/trivy \
+            aquasec/trivy:0.77.0 \
+            image \
+            --image-src docker \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1 \
+            rule-engine:ci
+
+      - name: Upload security reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-security-reports
+          path: security-reports/
+          if-no-files-found: warn
+
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: docker/login-action@v3
