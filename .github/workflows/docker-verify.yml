@@ -1,0 +1,76 @@
+name: Verify published Docker image
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  verify:
+    name: Pull and verify published image
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Resolve release image reference
+        id: image
+        run: |
+          repository="${GITHUB_REPOSITORY,,}"
+          version="${GITHUB_REF_NAME#v}"
+          image="ghcr.io/${repository}:${version}"
+
+          echo "reference=$image" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          echo "Release image: $image"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull published Docker image
+        env:
+          IMAGE: ${{ steps.image.outputs.reference }}
+        run: docker pull "$IMAGE"
+
+      - name: Inspect published Docker image
+        env:
+          IMAGE: ${{ steps.image.outputs.reference }}
+        run: |
+          docker image inspect "$IMAGE" \
+            --format '{{json .RepoDigests}}' | jq .
+
+      - name: Verify application version
+        env:
+          IMAGE: ${{ steps.image.outputs.reference }}
+          VERSION: ${{ steps.image.outputs.version }}
+        run: |
+          actual=$(docker run --rm "$IMAGE" --version)
+          echo "$actual"
+
+          test "$actual" = "Rule Engine $VERSION"
+
+      - name: Verify default execution
+        env:
+          IMAGE: ${{ steps.image.outputs.reference }}
+        run: |
+          docker run --rm "$IMAGE" \
+            | jq -e '.values.discount == 15'
+
+      - name: Verify execution trace
+        env:
+          IMAGE: ${{ steps.image.outputs.reference }}
+        run: |
+          docker run --rm "$IMAGE" \
+            examples/discount.rules \
+            examples/context.json \
+            --explain \
+            | jq -e '(.trace | length == 5) and (.values.discount == 15)'
