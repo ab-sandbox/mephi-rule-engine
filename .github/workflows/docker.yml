@@ -16,12 +16,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Download executable JAR
-        uses: actions/download-artifact@v7
-        with:
-          name: rule-engine-ubuntu-latest
-          path: target
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -49,13 +43,43 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Smoke test Docker image
-        run: docker run --rm rule-engine:ci
+        run: |
+          docker run --rm rule-engine:ci \
+            | jq -e '.values.discount == 15'
 
       - name: Smoke test help command
-        run: docker run --rm rule-engine:ci --help
+        run: |
+          docker run --rm rule-engine:ci --help \
+            | grep -F 'Usage:'
+
+      - name: Smoke test version command
+        run: |
+          version=$(docker run --rm rule-engine:ci --version)
+          echo "$version"
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            expected="Rule Engine ${GITHUB_REF_NAME#v}"
+            test "$version" = "$expected"
+          else
+            [[ "$version" == "Rule Engine "* ]]
+          fi
+
+      - name: Smoke test validation command
+        run: |
+          docker run --rm rule-engine:ci \
+            validate examples/discount.rules \
+            | grep -F 'Rules parsed: 5'
+
+      - name: Smoke test execution trace
+        run: |
+          docker run --rm rule-engine:ci \
+            examples/discount.rules \
+            examples/context.json \
+            --explain \
+            | jq -e '(.trace | length == 5) and (.values.discount == 15)'
 
       - name: Log in to GitHub Container Registry
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -63,7 +87,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish Docker image
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           IMAGE_TAGS: ${{ steps.metadata.outputs.tags }}
         run: |
