@@ -12,6 +12,10 @@ jobs:
     name: Build and publish Docker image
     runs-on: ubuntu-latest
 
+    defaults:
+      run:
+        shell: bash
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -30,6 +34,21 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha
+
+      - name: Show Docker metadata
+        env:
+          IMAGE_TAGS: ${{ steps.metadata.outputs.tags }}
+          IMAGE_LABELS: ${{ steps.metadata.outputs.labels }}
+          IMAGE_VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          echo "=== Image version ==="
+          echo "$IMAGE_VERSION"
+
+          echo "=== Image tags ==="
+          echo "$IMAGE_TAGS"
+
+          echo "=== Image labels ==="
+          echo "$IMAGE_LABELS"
 
       - name: Build Docker image
         uses: docker/build-push-action@v6
