@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-03
+
 ### Added
 
 - Build-time application version metadata and the `--version` CLI option.
@@ -38,6 +40,6 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - Cross-platform CI, Maven quality gates, ZIP distribution, checksums and tag-driven release publishing.
 - Docker-based execution and GHCR publishing workflow.
 
-[Unreleased]: https://github.com/ab-sandbox/mephi-rule-engine/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/ab-sandbox/mephi-rule-engine/compare/v1.1.0...HEAD
 
-[1.0.0]: https://github.com/ab-sandbox/mephi-rule-engine/releases/tag/v1.0.0
+[1.1.0]: https://github.com/ab-sandbox/mephi-rule-engine/compare/v1.0.0...v1.1.0
