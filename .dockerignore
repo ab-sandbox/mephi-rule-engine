@@ -1,7 +1,13 @@
 **
 
 !Dockerfile
-!target/
-!target/rule-engine.jar
+!pom.xml
+
+!config/
+!config/**
+
+!src/
+!src/**
+
 !examples/
 !examples/**

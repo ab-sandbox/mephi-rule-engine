@@ -12,15 +12,13 @@ jobs:
     name: Build and publish Docker image
     runs-on: ubuntu-latest
 
+    defaults:
+      run:
+        shell: bash
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
-
-      - name: Download executable JAR
-        uses: actions/download-artifact@v7
-        with:
-          name: rule-engine-ubuntu-latest
-          path: target
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -37,6 +35,21 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=sha
 
+      - name: Show Docker metadata
+        env:
+          IMAGE_TAGS: ${{ steps.metadata.outputs.tags }}
+          IMAGE_LABELS: ${{ steps.metadata.outputs.labels }}
+          IMAGE_VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          echo "=== Image version ==="
+          echo "$IMAGE_VERSION"
+
+          echo "=== Image tags ==="
+          echo "$IMAGE_TAGS"
+
+          echo "=== Image labels ==="
+          echo "$IMAGE_LABELS"
+
       - name: Build Docker image
         uses: docker/build-push-action@v6
         with:
@@ -49,13 +62,95 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Smoke test Docker image
-        run: docker run --rm rule-engine:ci
+        run: |
+          docker run --rm rule-engine:ci \
+            | jq -e '.values.discount == 15'
 
       - name: Smoke test help command
-        run: docker run --rm rule-engine:ci --help
+        run: |
+          docker run --rm rule-engine:ci --help \
+            | grep -F 'Usage:'
+
+      - name: Smoke test version command
+        run: |
+          version=$(docker run --rm rule-engine:ci --version)
+          echo "$version"
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            expected="Rule Engine ${GITHUB_REF_NAME#v}"
+            test "$version" = "$expected"
+          else
+            [[ "$version" == "Rule Engine "* ]]
+          fi
+
+      - name: Smoke test validation command
+        run: |
+          docker run --rm rule-engine:ci \
+            validate examples/discount.rules \
+            | grep -F 'Rules parsed: 5'
+
+      - name: Smoke test execution trace
+        run: |
+          docker run --rm rule-engine:ci \
+            examples/discount.rules \
+            examples/context.json \
+            --explain \
+            | jq -e '(.trace | length == 5) and (.values.discount == 15)'
+
+      - name: Prepare security reports directory
+        run: mkdir -p security-reports
+
+      - name: Scan Docker image for vulnerabilities
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v trivy-cache:/root/.cache/trivy \
+            -v "$PWD/security-reports:/reports" \
+            aquasec/trivy:0.77.0 \
+            image \
+            --image-src docker \
+            --scanners vuln \
+            --format json \
+            --output /reports/vulnerabilities.json \
+            rule-engine:ci
+
+      - name: Generate CycloneDX SBOM
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v trivy-cache:/root/.cache/trivy \
+            -v "$PWD/security-reports:/reports" \
+            aquasec/trivy:0.77.0 \
+            image \
+            --image-src docker \
+            --format cyclonedx \
+            --output /reports/sbom.cdx.json \
+            rule-engine:ci
+
+      - name: Security quality gate
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v trivy-cache:/root/.cache/trivy \
+            aquasec/trivy:0.77.0 \
+            image \
+            --image-src docker \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1 \
+            rule-engine:ci
+
+      - name: Upload security reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-security-reports
+          path: security-reports/
+          if-no-files-found: warn
 
       - name: Log in to GitHub Container Registry
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -63,7 +158,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish Docker image
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           IMAGE_TAGS: ${{ steps.metadata.outputs.tags }}
         run: |

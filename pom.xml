@@ -8,7 +8,7 @@
 
     <groupId>dev.abykov</groupId>
     <artifactId>mephi-rule-engine</artifactId>
-    <version>1.0.0-SNAPSHOT</version>
+    <version>1.1.0</version>
 
     <name>MEPhI Rule Engine</name>
     <description>DSL-based business rule engine</description>
@@ -19,7 +19,7 @@
 
         <antlr.version>4.13.2</antlr.version>
 
-        <jackson.version>2.18.3</jackson.version>
+        <jackson.version>2.18.12</jackson.version>
 
         <jacoco.version>0.8.13</jacoco.version>
         <jacoco.minimum.line.coverage>0.90</jacoco.minimum.line.coverage>
@@ -58,6 +58,12 @@
     </dependencies>
 
     <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>true</filtering>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.antlr</groupId>

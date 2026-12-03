@@ -286,6 +286,118 @@ class RuleEngineTest {
         );
     }
 
+    @Test
+    void shouldTraceMatchingAndNonMatchingRules() {
+        var program = parser.parse("""
+                rule "Senior discount" {
+                    when customer.age >= 65
+                    then discount = 20
+                }
+                
+                rule "Premium discount" {
+                    when customer.premium == true
+                    then discount = 15
+                }
+                """);
+
+        var result = engine.executeWithTrace(
+                program, context
+        );
+
+        assertEquals(
+                List.of("Premium discount"),
+                result.result().matchedRules()
+        );
+
+        assertEquals(
+                List.of(
+                        new RuleTrace(
+                                "Senior discount",
+                                false,
+                                null
+                        ),
+                        new RuleTrace(
+                                "Premium discount",
+                                true,
+                                new AssignmentTrace(
+                                        "discount",
+                                        new BigDecimal("15")
+                                )
+                        )
+                ),
+                result.trace()
+        );
+    }
+
+    @Test
+    void shouldTraceOverwrittenAssignments() {
+        var program = parser.parse("""
+            rule "Standard discount" {
+                when customer.age >= 18
+                then discount = 5
+            }
+
+            rule "Premium discount" {
+                when customer.premium == true
+                then discount = 15
+            }
+            """);
+
+        var result = engine.executeWithTrace(
+                program, context
+        );
+
+        assertEquals(
+                new BigDecimal("5"),
+                result.trace().get(0).assignment().value()
+        );
+
+        assertEquals(
+                new BigDecimal("15"),
+                result.trace().get(1).assignment().value()
+        );
+
+        assertEquals(
+                new BigDecimal("15"),
+                result.result().values().get("discount")
+        );
+    }
+
+    @Test
+    void shouldPreserveExecutionResultWithTracing() {
+        var program = parser.parse("""
+            rule "Premium discount" {
+                when customer.premium == true
+                then discount = 15
+            }
+            """);
+
+        assertEquals(
+                engine.execute(program, context),
+                engine.executeWithTrace(program, context)
+                        .result()
+        );
+    }
+
+    @Test
+    void shouldReturnImmutableTrace() {
+        var program = parser.parse("""
+            rule "Premium discount" {
+                when customer.premium == true
+                then discount = 15
+            }
+            """);
+
+        var result = engine.executeWithTrace(
+                program, context
+        );
+
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> result.trace().clear()
+        );
+    }
+
     private ExecutionResult execute(String source) {
         var program = parser.parse(source);
 

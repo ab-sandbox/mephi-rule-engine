@@ -26,7 +26,10 @@ analysis to verified distributions and container images.
 - Custom AST based on Java records and sealed interfaces.
 - Deterministic rule execution against an isolated input context.
 - Structured JSON output and explicit CLI exit codes.
-- Executable fat JAR and Docker-based execution.
+- Build-time version metadata and standalone rule syntax validation.
+- Optional execution tracing for matching and non-matching rules.
+- Executable fat JAR and multistage Docker-based execution.
+- Container vulnerability scanning, CycloneDX SBOM, and a security quality gate.
 - Cross-platform CI, automated quality gates, and tag-driven release publishing.
 
 ### Quick Start
@@ -53,12 +56,25 @@ Display usage information:
 java -jar target/rule-engine.jar --help
 ```
 
-#### Run with Docker
-
-Build the JAR first, then build and run the image:
+#### CLI commands
 
 ```bash
-mvn clean verify
+java -jar target/rule-engine.jar --version
+java -jar target/rule-engine.jar validate examples/discount.rules
+java -jar target/rule-engine.jar examples/discount.rules examples/context.json --explain
+```
+
+Validation parses the rule source without loading a JSON context or evaluating conditions.
+The optional `--explain` flag adds a `trace` array to the normal JSON result, recording each rule in declaration order,
+its match status, and its assignment (or `null` for a non-matching rule). It preserves the normal execution result,
+including assignments overwritten by later rules. It does not provide operand-level diagnostics.
+
+#### Run with Docker
+
+Requirements: Docker with BuildKit. No local JDK or Maven installation is required.
+Build and run the image directly from source:
+
+```bash
 docker build -t rule-engine:local .
 docker run --rm rule-engine:local
 ```
@@ -72,8 +88,29 @@ docker run --rm \
   /data/discount.rules /data/context.json
 ```
 
-The container uses Eclipse Temurin 21 JRE, runs as a non-root user, and consumes the prebuilt JAR rather than compiling
-Java inside the image.
+The [multistage Dockerfile](Dockerfile) builds and verifies the application using Maven and JDK 21 in a dedicated
+build stage. The runtime stage uses Eclipse Temurin 21 JRE, copies only the executable JAR and examples, and runs as
+UID/GID `10001:10001`. Maven, the compiler, and application sources are excluded from the runtime image.
+The BuildKit cache mount reuses Maven dependencies between builds on the same builder; CI also exports image layer
+cache to GitHub Actions. The `.dockerignore` limits the build context to required inputs.
+
+```bash
+docker run --rm rule-engine:local --version
+docker run --rm rule-engine:local validate examples/discount.rules
+docker run --rm rule-engine:local examples/discount.rules examples/context.json --explain
+```
+
+#### Run a published image
+
+After release `v1.1.0` is published and the package is publicly accessible:
+
+```bash
+docker pull ghcr.io/ab-sandbox/mephi-rule-engine:1.1.0
+docker run --rm ghcr.io/ab-sandbox/mephi-rule-engine:1.1.0
+docker run --rm ghcr.io/ab-sandbox/mephi-rule-engine:1.1.0 --version
+```
+
+Private packages require authentication to GHCR.
 
 ### Rule Language
 
@@ -175,6 +212,8 @@ flowchart TD
     Literal --> Engine
     Engine --> Result[ExecutionResult]
     Result --> CLI[CLI / JSON output]
+    Engine --> Trace[Optional rule execution trace]
+    Trace --> CLI
 ```
 
 | Component | Responsibility                                                       |
@@ -197,21 +236,24 @@ flowchart TD
 - **Context isolation:** nested maps and lists are recursively copied into unmodifiable collections, preventing
   mutations of JSON-compatible input structures from affecting execution.
 - **Separate results:** output values and matched rule names are collected independently of the input context.
+- **Optional tracing:** normal and traced execution share the same evaluation path; trace records preserve rule order
+  and intermediate assignments without changing the execution result.
 - **Reusable program:** parsed rules can be evaluated against different contexts without parsing the source again.
 - **Deliberate scope:** a single-pass interpreter, not a forward-chaining inference engine; no rule agenda, priorities,
   or working-memory updates.
 
 #### CLI exit codes
 
-| Code | Meaning                      |
-|------|------------------------------|
-| `0`  | Successful execution or help |
-| `2`  | Invalid arguments or path    |
-| `3`  | Rule syntax error            |
-| `4`  | Rule evaluation error        |
-| `5`  | I/O or JSON processing error |
+| Code | Meaning                              |
+|------|--------------------------------------|
+| `0`  | Success, help, version or validation |
+| `2`  | Invalid arguments or path            |
+| `3`  | Rule syntax error                    |
+| `4`  | Rule evaluation error                |
+| `5`  | I/O or JSON processing error         |
 
-Successful execution writes JSON to standard output; diagnostics are sent to standard error.
+Successful rule execution writes JSON to standard output; help, version and validation commands produce text.
+Error diagnostics are sent to standard error.
 
 ### Project Structure
 
@@ -226,7 +268,8 @@ mephi-rule-engine/
 │       ├── build.yml
 │       ├── distribution.yml
 │       ├── release.yml
-│       └── docker.yml
+│       ├── docker.yml
+│       └── docker-verify.yml
 ├── config/
 │   ├── checkstyle/checkstyle.xml
 │   └── spotbugs/exclude.xml
@@ -236,6 +279,7 @@ mephi-rule-engine/
 ├── src/
 │   ├── main/
 │   │   ├── antlr4/dev/abykov/rules/grammar/
+│   │   ├── resources/version.properties
 │   │   └── java/dev/abykov/rules/
 │   │       ├── ast/
 │   │       ├── cli/
@@ -245,12 +289,13 @@ mephi-rule-engine/
 │   └── test/java/dev/abykov/rules/
 ├── .dockerignore
 ├── Dockerfile
+├── CHANGELOG.md
 └── pom.xml
 ```
 
 ### CI/CD Pipeline
 
-The [main workflow](.github/workflows/ci-cd.yml) orchestrates four reusable workflows using GitHub-hosted runners.
+The [main workflow](.github/workflows/ci-cd.yml) orchestrates five reusable workflows using GitHub-hosted runners.
 
 ```mermaid
 flowchart TD
@@ -261,32 +306,38 @@ flowchart TD
         M[macOS]
     end
     Build --> Distribution[Package distribution]
-    Build --> Docker[Build and smoke-test Docker image]
-    Distribution --> ReleaseGate{Version tag push?}
-    Docker --> RegistryGate{Version tag?}
-    ReleaseGate -->|Yes| Release[GitHub Releases]
-    RegistryGate -->|Yes| Registry[GitHub Container Registry]
-    ReleaseGate -->|No| SkipRelease[Skip publishing]
-    RegistryGate -->|No| SkipRegistry[Skip publishing]
+    Build --> Docker[Multistage Docker build and smoke tests]
+    Docker --> Scan[Trivy scan and CycloneDX SBOM]
+    Scan --> Gate{Security quality gate}
+    Gate -->|Fail| Stop[Save reports and stop publication]
+    Gate -->|Pass| Reports[Upload security reports]
+    Reports --> Tag{Version tag push?}
+    Tag -->|No| Skip[Skip publication]
+    Tag -->|Yes| Registry[Publish to GHCR]
+    Registry --> Verify[Pull and verify on fresh runner]
+    Verify --> Release[Publish GitHub Release]
+    Distribution --> Release
 ```
 
 #### Workflow responsibilities
 
-| Workflow                                                 | Responsibility                                                                                 |
-|----------------------------------------------------------|------------------------------------------------------------------------------------------------|
-| [`ci-cd.yml`](.github/workflows/ci-cd.yml)               | Triggers, job dependencies, permissions, concurrency control                                   |
-| [`build.yml`](.github/workflows/build.yml)               | OS matrix, Maven cache, build, tests, quality gates, JAR smoke tests, reports                  |
-| [`distribution.yml`](.github/workflows/distribution.yml) | Reuse Ubuntu JAR, package examples, verify checksums and extracted distribution                |
-| [`docker.yml`](.github/workflows/docker.yml)             | Reuse Ubuntu JAR, Buildx, GitHub Actions layer cache, smoke tests, conditional GHCR publishing |
-| [`release.yml`](.github/workflows/release.yml)           | Verify archive checksum and publish release assets using GitHub CLI                            |
+| Workflow                                                   | Responsibility                                                                          |
+|------------------------------------------------------------|-----------------------------------------------------------------------------------------|
+| [`ci-cd.yml`](.github/workflows/ci-cd.yml)                 | Triggers, job dependencies, permissions, concurrency control                            |
+| [`build.yml`](.github/workflows/build.yml)                 | OS matrix, Maven cache, build, tests, quality gates, JAR smoke tests, reports           |
+| [`distribution.yml`](.github/workflows/distribution.yml)   | Reuse Ubuntu JAR, package examples, verify checksums and extracted distribution         |
+| [`docker.yml`](.github/workflows/docker.yml)               | Multistage build, layer cache, smoke tests, Trivy, SBOM, security gate, GHCR publishing |
+| [`docker-verify.yml`](.github/workflows/docker-verify.yml) | Pull published image, inspect digest references, verify version and execution           |
+| [`release.yml`](.github/workflows/release.yml)             | Verify archive checksum and publish release assets using GitHub CLI                     |
 
 The pipeline runs on pushes to `main`, pushes of `v*` tags, pull requests targeting `main`, and manual dispatch.
 Superseded runs for the same workflow and ref are cancelled. Distribution and Docker jobs run independently after the
 entire build matrix succeeds.
 
-The packaging and container stages reuse the tested Ubuntu JAR without recompiling the application. The container is
-tested before publishing that same local image. GitHub Releases and GHCR are independent publishing paths, not an atomic
-deployment transaction.
+The distribution stage reuses the tested Ubuntu JAR. The Docker stage builds and verifies the application independently
+inside the multistage Dockerfile. The same locally tested and scanned image is tagged and pushed without rebuilding.
+On version tag pushes, the release job waits for both the distribution and the post-publication image verification.
+Publication to GHCR and GitHub Releases is sequential, not an atomic transaction.
 
 #### Quality gates
 
@@ -305,13 +356,33 @@ The [custom composite action](.github/actions/build-summary/action.yml) runs
 a [Python script](.github/actions/build-summary/summary.py) that aggregates test results, coverage, Checkstyle and
 SpotBugs findings, environment information, Maven cache hits, and artifact size into GitHub job summaries.
 
+#### Container security and software supply chain
+
+Trivy 0.77.0 scans the runtime image for known vulnerabilities in operating-system packages and detected application
+components. The Docker workflow generates a full vulnerability report and a CycloneDX JSON Software Bill of Materials
+(SBOM), then applies a blocking security quality gate.
+
+| Check                 | Policy                                                                                           |
+|-----------------------|--------------------------------------------------------------------------------------------------|
+| Vulnerability report  | Report all detected severities, including findings without available fixes                       |
+| SBOM                  | Inventory detected components, versions, dependency relationships and available license metadata |
+| Security quality gate | Fail on HIGH or CRITICAL findings with available fixes                                           |
+
+The `docker-security-reports` workflow artifact contains `vulnerabilities.json` and `sbom.cdx.json`. Upload is attempted
+even when the security gate fails. The policy does not guarantee an absence of vulnerabilities: unfixed findings and
+lower severities remain visible in the full report, and component and license detection may be incomplete.
+
+During development of v1.1.0, upgrading Jackson from 2.18.3 to 2.18.12 reduced detected JAR vulnerability findings
+from 17 to zero in local scans. The gate rejected the previous image with eight HIGH findings and accepted the updated
+image. These results reflect the scanner database at the time of testing.
+
 #### Testing and reports
 
-The current implementation contains 92 JUnit tests across nine test classes, covering grammar, AST, parser diagnostics,
+The current implementation contains 110 JUnit tests across nine test classes, covering grammar, AST, parser diagnostics,
 context isolation, evaluation, rule execution, JSON loading, and CLI behavior.
 
 In addition, CI smoke-tests executable JARs on all three operating systems, the extracted distribution, and the Docker
-image. Smoke tests invoke the bundled example and help command.
+image. Docker smoke tests verify default execution, help, version, standalone validation and execution tracing.
 
 Local reports are available under:
 
@@ -327,7 +398,8 @@ The latest execution results are available in [GitHub Actions](https://github.co
 #### Build artifacts
 
 Successful runs provide executable JARs and quality reports for Ubuntu, Windows, and macOS, a verified ZIP distribution,
-and a Docker build record. Explicitly uploaded build artifacts have a 14-day retention period.
+a Docker build record, and container security reports. Existing build artifacts use a 14-day retention period;
+security reports use the configured GitHub Actions default retention.
 
 The distribution contains:
 
@@ -352,26 +424,24 @@ java -jar rule-engine.jar examples/discount.rules examples/context.json
 
 ### Release Process
 
-Release publishing is configured to run when a version tag is pushed. For example, a maintainer can initiate version
-`v1.0.0` with:
+Release publishing is configured to run when a version tag is pushed. Before tagging, set the Maven project version
+to the corresponding release version (without `-SNAPSHOT`), verify the changes, and merge them into `main`.
+For example, to initiate release `v1.1.0` from the release commit:
 
 ```bash
-git tag -a v1.0.0 -m "Release v1.0.0"
-git push origin v1.0.0
+git tag -a v1.1.0 -m "Release v1.1.0"
+git push origin v1.1.0
 ```
 
-After successful verification, the publishing workflows are configured to:
+The publishing workflows are configured to:
 
-- Attach `rule-engine.zip` and `rule-engine.zip.sha256` to
-  a [GitHub release](https://github.com/ab-sandbox/mephi-rule-engine/releases).
-- Publish the smoke-tested Docker image to `ghcr.io/ab-sandbox/mephi-rule-engine` with tags generated from the version
-  and commit metadata.
+1. Publish the tested Docker image to `ghcr.io/ab-sandbox/mephi-rule-engine` using version and commit metadata.
+2. Pull the versioned image on a separate runner, inspect its registry digest references, and verify its version,
+   default execution and execution trace.
+3. After successful image and distribution verification, attach `rule-engine.zip` and `rule-engine.zip.sha256` to
+   a [GitHub release](https://github.com/ab-sandbox/mephi-rule-engine/releases).
 
-Once version `1.0.0` is published and the package is publicly accessible, it can be run using:
-
-```bash
-docker run --rm ghcr.io/ab-sandbox/mephi-rule-engine:1.0.0
-```
+See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 Publishing uses the built-in `GITHUB_TOKEN`, with write permissions scoped to the relevant publishing jobs. No personal
 access token or self-hosted runner is required. The current container workflow builds for Linux AMD64.
@@ -382,16 +452,17 @@ access token or self-hosted runner is required. The current container workflow b
 |-------------------------|--------------------------------------------------------------------|
 | Language and runtime    | Java 21, Eclipse Temurin                                           |
 | Language implementation | ANTLR 4.13.2, Visitor, custom AST                                  |
-| JSON                    | Jackson 2.18.3                                                     |
+| JSON                    | Jackson 2.18.12                                                    |
 | Build and packaging     | Maven, Maven Shade Plugin                                          |
 | Testing and quality     | JUnit 5, JaCoCo, Checkstyle, SpotBugs                              |
 | Automation              | GitHub Actions, reusable workflows, composite actions, Python 3.12 |
 | Containerization        | Docker, Buildx, BuildKit, GHCR                                     |
+| Supply chain security   | Trivy 0.77.0, CycloneDX, OCI metadata                              |
 
 ### Educational Context
 
-Developed as part of the Software Development master's program at National Research Nuclear University MEPhI, for the
-course on software development pipelines.
+Developed as a coursework project for the Software Development master's program at MEPhI, as part of the course on
+software development pipelines.
 
 The project demonstrates the design of a domain-specific language and its integration into an automated software build,
 verification, packaging, and delivery process.
